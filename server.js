@@ -32,7 +32,7 @@ function loadDotEnv() {
 loadDotEnv();
 
 const PORT = Number(process.env.PORT) || 3000;
-const CASAKU_BASE_URL = String(process.env.CASAKU_BASE_URL || 'https://cashify.my.id').replace(/\/+$/, '');
+const CASAKU_BASE_URL = String(process.env.CASAKU_BASE_URL || 'https://api.casaku.id').replace(/\/+$/, '');
 const CASAKU_CREATE_PATH = String(process.env.CASAKU_CREATE_PATH || '/api/generate/v2/qris');
 const CASAKU_STATUS_PATH = String(process.env.CASAKU_STATUS_PATH || '/api/generate/check-status');
 const CASAKU_LICENSE_KEY = String(process.env.CASAKU_LICENSE_KEY || '').trim();
@@ -70,6 +70,14 @@ const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
 const ORDER_TTL_MS = 15 * 60 * 1000;
 
 const PLANS = {
+  hourly: {
+    id: 'hourly',
+    name: '1 Jam (Test)',
+    price: Number(process.env.PRICE_HOURLY) || 1000,
+    days: 0,
+    hours: 1,
+    durationMs: 60 * 60 * 1000
+  },
   weekly: {
     id: 'weekly',
     name: 'Weekly (7 Hari)',
@@ -100,7 +108,7 @@ function getPrivateKeyPem() {
 function signLicenseKey(plan, hwid = 'ANY', label = '') {
   const planInfo = PLANS[String(plan || '').toLowerCase()];
   if (!planInfo) {
-    throw new Error('Plan harus salah satu dari: weekly, monthly');
+    throw new Error('Plan harus salah satu dari: hourly, weekly, monthly');
   }
   const privateKey = getPrivateKeyPem();
   const now = Date.now();
@@ -305,7 +313,7 @@ async function handleRequest(req, res) {
         return sendJson(res, 400, { ok: false, error: 'HWID wajib diisi' });
       }
       if (!planInfo) {
-        return sendJson(res, 400, { ok: false, error: 'Plan tidak valid (pilih weekly atau monthly)' });
+        return sendJson(res, 400, { ok: false, error: 'Plan tidak valid (pilih hourly, weekly, atau monthly)' });
       }
 
       const qris = await createCasakuQris(planInfo.price);
