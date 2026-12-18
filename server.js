@@ -532,4 +532,18 @@ if (require.main === module) {
   });
 }
 
-module.exports = { signLicenseKey, PLANS, handleRequest, encodeOrderToken, decodeOrderToken };
+const appHandler = async (req, res) => {
+  try {
+    await handleRequest(req, res);
+  } catch (err) {
+    res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ ok: false, error: err.message }));
+  }
+};
+appHandler.signLicenseKey = signLicenseKey;
+appHandler.PLANS = PLANS;
+appHandler.handleRequest = handleRequest;
+appHandler.encodeOrderToken = encodeOrderToken;
+appHandler.decodeOrderToken = decodeOrderToken;
+
+module.exports = appHandler;
