@@ -57,7 +57,7 @@ async function sendDiscordEmbed({ title, description = '', color = 0x3b82f6, fie
           color,
           fields,
           timestamp: new Date().toISOString(),
-          footer: { text: 'RedodeRbxMultiClient • Casaku QRIS' }
+          footer: { text: 'YefallMultiRo • Casaku QRIS' }
         }]
       }),
       signal: AbortSignal.timeout(8000)
@@ -72,23 +72,31 @@ const ORDER_TTL_MS = 15 * 60 * 1000;
 const PLANS = {
   hourly: {
     id: 'hourly',
-    name: '1 Jam (Test)',
-    price: Number(process.env.PRICE_HOURLY) || 1000,
-    days: 0,
-    hours: 1,
-    durationMs: 60 * 60 * 1000
+    name: '1 Hari (Daily)',
+    price: Number(process.env.PRICE_DAILY || process.env.PRICE_HOURLY) || 1000,
+    days: 1,
+    hours: 0,
+    durationMs: 24 * 60 * 60 * 1000
+  },
+  daily: {
+    id: 'daily',
+    name: '1 Hari (Daily)',
+    price: Number(process.env.PRICE_DAILY || process.env.PRICE_HOURLY) || 1000,
+    days: 1,
+    hours: 0,
+    durationMs: 24 * 60 * 60 * 1000
   },
   weekly: {
     id: 'weekly',
     name: 'Weekly (7 Hari)',
-    price: Number(process.env.PRICE_WEEKLY) || 20000,
+    price: Number(process.env.PRICE_WEEKLY) || 6000,
     days: 7,
     durationMs: 7 * 24 * 60 * 60 * 1000
   },
   monthly: {
     id: 'monthly',
     name: 'Monthly (30 Hari)',
-    price: Number(process.env.PRICE_MONTHLY) || 50000,
+    price: Number(process.env.PRICE_MONTHLY) || 20000,
     days: 30,
     durationMs: 30 * 24 * 60 * 60 * 1000
   }
@@ -297,7 +305,7 @@ async function handleRequest(req, res) {
   if (req.method === 'GET' && (pathname === '/' || pathname === '/health')) {
     return sendJson(res, 200, {
       ok: true,
-      service: 'RedodeRbxMultiClient Payment Server',
+      service: 'YefallMultiRo Payment Server',
       status: 'running',
       plans: PLANS
     });
@@ -308,21 +316,25 @@ async function handleRequest(req, res) {
       const body = await readBody(req);
       const hwid = String(body.hwid || '').trim().toUpperCase();
       const planKey = String(body.plan || '').trim().toLowerCase();
+      const customAmount = Math.floor(Number(body.amount) || 0);
       const planInfo = PLANS[planKey];
       if (!hwid) {
         return sendJson(res, 400, { ok: false, error: 'HWID wajib diisi' });
       }
-      if (!planInfo) {
-        return sendJson(res, 400, { ok: false, error: 'Plan tidak valid (pilih hourly, weekly, atau monthly)' });
+      if (!planInfo && customAmount < 1000) {
+        return sendJson(res, 400, { ok: false, error: 'Plan tidak valid atau nominal minimal Rp 1.000' });
       }
 
-      const qris = await createCasakuQris(planInfo.price);
+      const targetPrice = customAmount >= 1000 ? customAmount : planInfo.price;
+      const targetPlanId = planInfo ? planInfo.id : 'custom';
+      const targetDays = planInfo ? planInfo.days : 0;
+      const qris = await createCasakuQris(targetPrice);
       const now = Date.now();
       const expiresAtMs = now + ORDER_TTL_MS;
       const orderId = encodeOrderToken({
         t: qris.transactionId,
         h: hwid,
-        p: planInfo.id,
+        p: targetPlanId,
         a: qris.totalAmount,
         e: expiresAtMs
       });
@@ -330,9 +342,9 @@ async function handleRequest(req, res) {
         orderId,
         transactionId: qris.transactionId,
         hwid,
-        plan: planInfo.id,
-        days: planInfo.days,
-        baseAmount: planInfo.price,
+        plan: targetPlanId,
+        days: targetDays,
+        baseAmount: targetPrice,
         totalAmount: qris.totalAmount,
         qrString: qris.qrString,
         qrImageUrl: qris.qrImageUrl,
@@ -536,7 +548,7 @@ if (require.main === module) {
     });
   });
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`RedodeRbxMultiClient Payment Server berjalan di port ${PORT}`);
+    console.log(`YefallMultiRo Payment Server berjalan di port ${PORT}`);
   });
 }
 
