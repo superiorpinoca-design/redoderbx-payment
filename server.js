@@ -311,6 +311,16 @@ async function handleRequest(req, res) {
     });
   }
 
+  if (req.method === 'GET' && pathname === '/api/app-config') {
+    const mode = String(process.env.APP_STATUS || 'active').trim().toLowerCase();
+    const message = String(process.env.APP_MESSAGE || '').trim();
+    return sendJson(res, 200, {
+      ok: true,
+      mode: ['active', 'stopped', 'license_required'].includes(mode) ? mode : 'active',
+      message
+    });
+  }
+
   if (req.method === 'POST' && pathname === '/api/orders') {
     try {
       const body = await readBody(req);
