@@ -67,7 +67,39 @@ async function sendDiscordEmbed({ title, description = '', color = 0x3b82f6, fie
 
 const DATA_DIR = process.env.VERCEL ? '/tmp/redoderbx-payment' : path.join(__dirname, 'data');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
+const ONLINE_TABS_FILE = path.join(DATA_DIR, 'online-tabs.json');
 const ORDER_TTL_MS = 15 * 60 * 1000;
+const ONLINE_TTL_MS = 90 * 1000;
+
+function readOnlineTabs() {
+  try {
+    if (!fs.existsSync(ONLINE_TABS_FILE)) return {};
+    const obj = JSON.parse(fs.readFileSync(ONLINE_TABS_FILE, 'utf8'));
+    return obj && typeof obj === 'object' ? obj : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeOnlineTabs(map) {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(ONLINE_TABS_FILE, JSON.stringify(map), 'utf8');
+  } catch {}
+}
+
+function pruneAndSumTabs(map) {
+  const now = Date.now();
+  let totalTabs = 0;
+  for (const [sid, entry] of Object.entries(map)) {
+    if (!entry || now - Number(entry.ts || 0) > ONLINE_TTL_MS) {
+      delete map[sid];
+    } else {
+      totalTabs += Math.max(0, Math.floor(Number(entry.tabs) || 0));
+    }
+  }
+  return totalTabs;
+}
 
 const PLANS = {
   hourly: {
@@ -96,7 +128,7 @@ const PLANS = {
   monthly: {
     id: 'monthly',
     name: 'Monthly (30 Hari)',
-    price: Number(process.env.PRICE_MONTHLY) || 20000,
+    price: Number(process.env.PRICE_MONTHLY) || 50000,
     days: 30,
     durationMs: 30 * 24 * 60 * 60 * 1000
   }
@@ -314,11 +346,59 @@ async function handleRequest(req, res) {
   if (req.method === 'GET' && pathname === '/api/app-config') {
     const mode = String(process.env.APP_STATUS || 'active').trim().toLowerCase();
     const message = String(process.env.APP_MESSAGE || '').trim();
+    let latestVersion = String(process.env.LATEST_VERSION || '').trim();
+    let downloadUrl = String(process.env.UPDATE_DOWNLOAD_URL || '').trim();
+    let updateNotes = String(process.env.UPDATE_NOTES || '').trim();
+    const ghRepo = String(process.env.GITHUB_REPO || '').trim();
+
+    if ((!latestVersion || !downloadUrl) && ghRepo) {
+      try {
+        const ghRes = await fetch(`https://api.github.com/repos/${ghRepo}/releases/latest`, {
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'YefallManager-Updater' },
+          signal: AbortSignal.timeout(3000)
+        });
+        if (ghRes.ok) {
+          const rel = await ghRes.json();
+          const tag = String(rel.tag_name || '').replace(/^v/i, '').trim();
+          const assets = Array.isArray(rel.assets) ? rel.assets : [];
+          const exeAsset = assets.find((a) => /setup\.exe$/i.test(a.name)) || assets.find((a) => /\.exe$/i.test(a.name));
+          if (!latestVersion && tag) latestVersion = tag;
+          if (!downloadUrl && exeAsset?.browser_download_url) downloadUrl = exeAsset.browser_download_url;
+          if (!updateNotes && rel.body) updateNotes = String(rel.body).slice(0, 600);
+        }
+      } catch {}
+    }
+
     return sendJson(res, 200, {
       ok: true,
       mode: ['active', 'stopped', 'license_required'].includes(mode) ? mode : 'active',
-      message
+      message,
+      monthlyPrice: PLANS.monthly.price,
+      latestVersion,
+      downloadUrl,
+      updateNotes
     });
+  }
+
+  if (pathname === '/api/online-tabs') {
+    const map = readOnlineTabs();
+    if (req.method === 'POST') {
+      const body = await readBody(req).catch(() => ({}));
+      const sid = String(body.sid || '').trim().slice(0, 64);
+      const tabs = Math.max(0, Math.min(500, Math.floor(Number(body.tabs) || 0)));
+      if (sid) {
+        if (tabs > 0) map[sid] = { tabs, ts: Date.now() };
+        else delete map[sid];
+      }
+      const totalTabs = pruneAndSumTabs(map);
+      writeOnlineTabs(map);
+      return sendJson(res, 200, { ok: true, totalTabs });
+    }
+    if (req.method === 'GET') {
+      const totalTabs = pruneAndSumTabs(map);
+      writeOnlineTabs(map);
+      return sendJson(res, 200, { ok: true, totalTabs });
+    }
   }
 
   if (req.method === 'POST' && pathname === '/api/orders') {
@@ -370,11 +450,11 @@ async function handleRequest(req, res) {
       writeOrders(orders);
 
       sendDiscordEmbed({
-        title: '🧾 Order QRIS Baru',
+        title: targetPlanId === 'custom' ? '💖 Donasi QRIS Baru' : '🧾 Order QRIS Baru',
         color: 0xf59e0b,
         fields: [
           { name: 'Order ID', value: order.orderId, inline: true },
-          { name: 'Paket', value: planInfo.name, inline: true },
+          { name: 'Paket', value: planInfo ? planInfo.name : 'Donasi Bebas', inline: true },
           { name: 'Total Bayar', value: `Rp ${Number(order.totalAmount).toLocaleString('id-ID')}`, inline: true },
           { name: 'HWID', value: `\`${order.hwid}\``, inline: false }
         ]
@@ -431,24 +511,32 @@ async function handleRequest(req, res) {
     if (order.status === 'PENDING' && order.transactionId) {
       const st = await checkCasakuStatus(order.transactionId);
       if (st.ok && st.paid) {
-        const issued = signLicenseKey(order.plan, order.hwid, `QRIS ${order.orderId.slice(0, 14)}`);
+        const isDonation = order.plan === 'custom' || order.hwid === 'DONATION-YEFALL';
+        const issued = isDonation
+          ? null
+          : signLicenseKey(order.plan, order.hwid, `QRIS ${order.orderId.slice(0, 14)}`);
         order.status = 'PAID';
-        order.licenseKey = issued.key;
+        order.licenseKey = issued ? issued.key : '';
         order.paidAt = new Date().toISOString();
         writeOrders(orders);
         console.log(`[PAID-POLL] ${order.orderId.slice(0, 16)} (${order.plan}) -> HWID ${order.hwid}`);
 
         sendDiscordEmbed({
-          title: '✅ Pembayaran QRIS Lunas & Lisensi Aktif',
+          title: isDonation ? '💖 Donasi QRIS Diterima' : '✅ Pembayaran QRIS Lunas & Lisensi Aktif',
           color: 0x10b981,
-          fields: [
-            { name: 'Order ID', value: order.orderId.slice(0, 18), inline: true },
-            { name: 'Paket', value: order.plan.toUpperCase(), inline: true },
-            { name: 'Total Bayar', value: `Rp ${Number(order.totalAmount).toLocaleString('id-ID')}`, inline: true },
-            { name: 'HWID', value: `\`${order.hwid}\``, inline: true },
-            { name: 'Berlaku Sampai', value: issued.payload.expiresAt || '-', inline: true },
-            { name: 'License Key', value: `\`\`\`${issued.key}\`\`\``, inline: false }
-          ]
+          fields: isDonation
+            ? [
+                { name: 'Order ID', value: order.orderId.slice(0, 18), inline: true },
+                { name: 'Total Donasi', value: `Rp ${Number(order.totalAmount).toLocaleString('id-ID')}`, inline: true }
+              ]
+            : [
+                { name: 'Order ID', value: order.orderId.slice(0, 18), inline: true },
+                { name: 'Paket', value: order.plan.toUpperCase(), inline: true },
+                { name: 'Total Bayar', value: `Rp ${Number(order.totalAmount).toLocaleString('id-ID')}`, inline: true },
+                { name: 'HWID', value: `\`${order.hwid}\``, inline: true },
+                { name: 'Berlaku Sampai', value: issued.payload.expiresAt || '-', inline: true },
+                { name: 'License Key', value: `\`\`\`${issued.key}\`\`\``, inline: false }
+              ]
         }).catch(() => {});
       }
     }
@@ -520,24 +608,30 @@ async function handleRequest(req, res) {
 
     const order = orders[idx];
     if (order.status !== 'PAID') {
-      const issued = signLicenseKey(order.plan, order.hwid, `QRIS ${order.orderId}`);
+      const isDonation = order.plan === 'custom' || order.hwid === 'DONATION-YEFALL';
+      const issued = isDonation ? null : signLicenseKey(order.plan, order.hwid, `QRIS ${order.orderId}`);
       order.status = 'PAID';
-      order.licenseKey = issued.key;
+      order.licenseKey = issued ? issued.key : '';
       order.paidAt = new Date().toISOString();
       writeOrders(orders);
       console.log(`[PAID] ${order.orderId} (${order.plan}) -> HWID ${order.hwid} Rp ${order.totalAmount}`);
 
       sendDiscordEmbed({
-        title: '✅ Pembayaran QRIS Lunas & Lisensi Aktif',
+        title: isDonation ? '💖 Donasi QRIS Diterima' : '✅ Pembayaran QRIS Lunas & Lisensi Aktif',
         color: 0x10b981,
-        fields: [
-          { name: 'Order ID', value: order.orderId, inline: true },
-          { name: 'Paket', value: order.plan.toUpperCase(), inline: true },
-          { name: 'Total Bayar', value: `Rp ${Number(order.totalAmount).toLocaleString('id-ID')}`, inline: true },
-          { name: 'HWID', value: `\`${order.hwid}\``, inline: true },
-          { name: 'Berlaku Sampai', value: issued.payload.expiresAt || '-', inline: true },
-          { name: 'License Key', value: `\`\`\`${issued.key}\`\`\``, inline: false }
-        ]
+        fields: isDonation
+          ? [
+              { name: 'Order ID', value: order.orderId, inline: true },
+              { name: 'Total Donasi', value: `Rp ${Number(order.totalAmount).toLocaleString('id-ID')}`, inline: true }
+            ]
+          : [
+              { name: 'Order ID', value: order.orderId, inline: true },
+              { name: 'Paket', value: order.plan.toUpperCase(), inline: true },
+              { name: 'Total Bayar', value: `Rp ${Number(order.totalAmount).toLocaleString('id-ID')}`, inline: true },
+              { name: 'HWID', value: `\`${order.hwid}\``, inline: true },
+              { name: 'Berlaku Sampai', value: issued.payload.expiresAt || '-', inline: true },
+              { name: 'License Key', value: `\`\`\`${issued.key}\`\`\``, inline: false }
+            ]
       }).catch(() => {});
     }
 
